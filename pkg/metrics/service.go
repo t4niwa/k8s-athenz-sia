@@ -69,8 +69,8 @@ func New(ctx context.Context, idCfg *config.IdentityConfig) (daemon.Daemon, erro
 	}
 
 	files := []string{}
-	if idCfg.ServiceCert.CopperArgos.Use {
-		files = append(files, idCfg.ServiceCert.CopperArgos.Cert.Paths...)
+	if idCfg.ServiceCert.Provider().Use {
+		files = append(files, idCfg.ServiceCert.Provider().Cert.Paths...)
 	}
 	if idCfg.ServiceCert.LocalCert.Use {
 		files = append(files, idCfg.ServiceCert.LocalCert.CertPath)

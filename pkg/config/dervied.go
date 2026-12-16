@@ -28,6 +28,9 @@ func (idCfg *IdentityConfig) loadDerivedConfig() error {
 	if err := idCfg.derivedCertSubject(); err != nil {
 		return err
 	}
+	if err := idCfg.derivedAWSConfig(); err != nil {
+		return err
+	}
 
 	// depends on the following:
 	// - derivedK8sSecretBackupConfig()

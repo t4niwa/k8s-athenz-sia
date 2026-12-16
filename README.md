@@ -14,6 +14,8 @@ This repository contains [Athenz SIA](https://github.com/AthenZ/athenz/blob/mast
 $GOPATH/bin/athenz-sia --help
 ```
 
+AWS / EKS: [AWSの一時認証情報を使う](docs/aws.md)
+
 ## Build
 
 Dependencies, including x509-certificate-exporter, are managed through Go modules.

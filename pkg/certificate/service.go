@@ -44,8 +44,8 @@ func New(ctx context.Context, idCfg *config.IdentityConfig) (daemon.Daemon, erro
 	}
 
 	// TODO: This log should be moved to derived-service-cert.go
-	if !idCfg.ServiceCert.CopperArgos.Use {
-		log.Infof("Certificate provisioning is disabled with empty options: provider service[%s]", idCfg.ServiceCert.CopperArgos.Provider)
+	if !idCfg.ServiceCert.Provider().Use {
+		log.Infof("Certificate provisioning is disabled with empty options: provider service[%s]", idCfg.ServiceCert.Provider().Provider)
 	}
 
 	// TODO: This log should be moved to derived-role-cert.go
@@ -84,7 +84,7 @@ func New(ctx context.Context, idCfg *config.IdentityConfig) (daemon.Daemon, erro
 				log.Infof("[New Instance Certificate] Subject: %s, Issuer: %s, NotBefore: %s, NotAfter: %s, SerialNumber: %s, DNSNames: %s",
 					x509Cert.Subject, x509Cert.Issuer, x509Cert.NotBefore, x509Cert.NotAfter, x509Cert.SerialNumber, x509Cert.DNSNames)
 
-				for _, certFile := range idCfg.ServiceCert.CopperArgos.Cert.Paths {
+				for _, certFile := range idCfg.ServiceCert.Provider().Cert.Paths {
 					if err := extutil.CreateDirectory(certFile); err != nil {
 						return fmt.Errorf("unable to create directory for x509 cert: %w", err)
 					}
@@ -94,7 +94,7 @@ func New(ctx context.Context, idCfg *config.IdentityConfig) (daemon.Daemon, erro
 					}
 				}
 
-				for _, keyFile := range idCfg.ServiceCert.CopperArgos.Key.Paths {
+				for _, keyFile := range idCfg.ServiceCert.Provider().Key.Paths {
 					if err := extutil.CreateDirectory(keyFile); err != nil {
 						return fmt.Errorf("unable to create directory for x509 key: %w", err)
 					}
@@ -209,8 +209,8 @@ func New(ctx context.Context, idCfg *config.IdentityConfig) (daemon.Daemon, erro
 	}
 
 	run := func() error {
-		if idCfg.ServiceCert.CopperArgos.Use {
-			log.Infof("Attempting to request x509 certificate to identity provider[%s]...", idCfg.ServiceCert.CopperArgos.Provider)
+		if idCfg.ServiceCert.Provider().Use {
+			log.Infof("Attempting to request x509 certificate to identity provider[%s]...", idCfg.ServiceCert.Provider().Provider)
 
 			err, identity, keyPEM = identityProvisioningRequest(false)
 			if err != nil {
@@ -240,7 +240,7 @@ func New(ctx context.Context, idCfg *config.IdentityConfig) (daemon.Daemon, erro
 				keyPEM = localFileKeyPEM
 			}
 		} else { // We are not immediately returning an error here, as there is a chance that the kubernetes secret backup is enabled:
-			log.Debugf("Skipping to request/load x509 certificate: identity provider[%s]", idCfg.ServiceCert.CopperArgos.Provider)
+			log.Debugf("Skipping to request/load x509 certificate: identity provider[%s]", idCfg.ServiceCert.Provider().Provider)
 		}
 
 		if identity == nil || len(keyPEM) == 0 {
@@ -274,8 +274,8 @@ func New(ctx context.Context, idCfg *config.IdentityConfig) (daemon.Daemon, erro
 			return fmt.Errorf("Failed to prepare x509 certificate")
 		}
 
-		if k8sSecretBackupIdentity != nil && len(k8sSecretBackupKeyPEM) != 0 && idCfg.ServiceCert.CopperArgos.Use {
-			log.Infof("Attempting to request renewed x509 certificate to identity provider[%s]...", idCfg.ServiceCert.CopperArgos.Provider)
+		if k8sSecretBackupIdentity != nil && len(k8sSecretBackupKeyPEM) != 0 && idCfg.ServiceCert.Provider().Use {
+			log.Infof("Attempting to request renewed x509 certificate to identity provider[%s]...", idCfg.ServiceCert.Provider().Provider)
 			err, forceInitIdentity, forceInitKeyPEM = identityProvisioningRequest(true)
 			if err != nil {
 				log.Warnf("Failed to retrieve renewed x509 certificate from identity provider: %s, continuing with the backup certificate from kubernetes secret", err.Error())
@@ -301,9 +301,9 @@ func New(ctx context.Context, idCfg *config.IdentityConfig) (daemon.Daemon, erro
 		if err != nil {
 			if forceInitIdentity != nil || forceInitKeyPEM != nil {
 
-				log.Errorf("Failed to save files for renewed key[%s], renewed cert[%s] and renewed certificates for roles[%v]", idCfg.ServiceCert.CopperArgos.Key.Raw, idCfg.ServiceCert.CopperArgos.Cert.Raw, idCfg.RoleCert.TargetDomainRoles)
+				log.Errorf("Failed to save files for renewed key[%s], renewed cert[%s] and renewed certificates for roles[%v]", idCfg.ServiceCert.Provider().Key.Raw, idCfg.ServiceCert.Provider().Cert.Raw, idCfg.RoleCert.TargetDomainRoles)
 			} else {
-				log.Errorf("Failed to save files for key[%s], cert[%s] and certificates for roles[%v]", idCfg.ServiceCert.CopperArgos.Key.Raw, idCfg.ServiceCert.CopperArgos.Cert.Raw, idCfg.RoleCert.TargetDomainRoles)
+				log.Errorf("Failed to save files for key[%s], cert[%s] and certificates for roles[%v]", idCfg.ServiceCert.Provider().Key.Raw, idCfg.ServiceCert.Provider().Cert.Raw, idCfg.RoleCert.TargetDomainRoles)
 			}
 		}
 
@@ -352,8 +352,8 @@ func (cs *certService) Start(ctx context.Context) error {
 			}
 			for {
 				log.Infof("Will refresh key[%s], cert[%s] and certificates for roles[%v] with provider[%s], backup[%s] and secret[%s] within %s",
-					cs.idCfg.ServiceCert.CopperArgos.Key.Raw, cs.idCfg.ServiceCert.CopperArgos.Cert.Raw,
-					cs.idCfg.RoleCert.TargetDomainRoles, cs.idCfg.ServiceCert.CopperArgos.Provider, cs.idCfg.K8sSecretBackup.Raw, cs.idCfg.K8sSecretBackup.Secret, cs.idCfg.Refresh)
+					cs.idCfg.ServiceCert.Provider().Key.Raw, cs.idCfg.ServiceCert.Provider().Cert.Raw,
+					cs.idCfg.RoleCert.TargetDomainRoles, cs.idCfg.ServiceCert.Provider().Provider, cs.idCfg.K8sSecretBackup.Raw, cs.idCfg.K8sSecretBackup.Secret, cs.idCfg.Refresh)
 
 				select {
 				case <-cs.shutdownChan:
@@ -363,8 +363,8 @@ func (cs *certService) Start(ctx context.Context) error {
 					// skip refresh if context is done but Shutdown() is not called
 					if ctx.Err() != nil {
 						log.Infof("Skipped to refresh key[%v], cert[%v] and certificates for roles[%v] with provider[%s], backup[%s] and secret[%s]",
-							cs.idCfg.ServiceCert.CopperArgos.Key.Raw, cs.idCfg.ServiceCert.CopperArgos.Cert.Raw,
-							cs.idCfg.RoleCert.TargetDomainRoles, cs.idCfg.ServiceCert.CopperArgos.Provider, cs.idCfg.K8sSecretBackup.Raw, cs.idCfg.K8sSecretBackup.Secret)
+							cs.idCfg.ServiceCert.Provider().Key.Raw, cs.idCfg.ServiceCert.Provider().Cert.Raw,
+							cs.idCfg.RoleCert.TargetDomainRoles, cs.idCfg.ServiceCert.Provider().Provider, cs.idCfg.K8sSecretBackup.Raw, cs.idCfg.K8sSecretBackup.Secret)
 						continue
 					}
 

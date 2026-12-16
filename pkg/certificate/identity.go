@@ -15,6 +15,7 @@
 package certificate
 
 import (
+	"context"
 	"crypto"
 	"crypto/tls"
 	"crypto/x509"
@@ -67,6 +68,7 @@ type identityHandler struct {
 	instanceID   string
 	csrOptions   *util.CSROptions
 	secretClient *k8s.SecretsClient
+	awsAttestor  *awsAttestor
 }
 
 // InitIdentityHandler initializes the ZTS client and parses the config to create CSR options
@@ -96,6 +98,18 @@ func InitIdentityHandler(idCfg *config.IdentityConfig) (*identityHandler, error)
 	}
 
 	client := zts.NewClient(idCfg.Endpoint, t)
+	var awsProvider *awsAttestor
+	if idCfg.ServiceCert.AWS.Use {
+		client.Timeout = 30 * time.Second
+		client.DisableRedirect = true
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		var err error
+		awsProvider, err = newAWSAttestor(ctx, idCfg)
+		if err != nil {
+			return nil, err
+		}
+	}
 	// Add User-Agent header to ZTS client for fetching x509 certificate
 	client.AddCredentials("User-Agent", config.USER_AGENT)
 
@@ -115,11 +129,12 @@ func InitIdentityHandler(idCfg *config.IdentityConfig) (*identityHandler, error)
 	return &identityHandler{
 		idCfg:        idCfg,
 		client:       client,
-		domain:       idCfg.ServiceCert.CopperArgos.AthenzDomainName,
-		service:      idCfg.ServiceCert.CopperArgos.AthenzServiceName,
+		domain:       idCfg.ServiceCert.Provider().AthenzDomainName,
+		service:      idCfg.ServiceCert.Provider().AthenzServiceName,
 		instanceID:   idCfg.PodUID,
 		csrOptions:   csrOptions,
 		secretClient: secretClient,
+		awsAttestor:  awsProvider,
 	}, nil
 }
 
@@ -166,45 +181,77 @@ func (h *identityHandler) GetX509Cert(forceInit bool) (*InstanceIdentity, []byte
 		return nil, nil, fmt.Errorf("Failed to generate key and csr, err: %v", err)
 	}
 
-	saToken, err := os.ReadFile(h.idCfg.SaTokenFile)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	id, err := h.requestInstanceIdentity(ctx, csrPEM, forceInit)
 	if err != nil {
-		return nil, nil, fmt.Errorf("Failed to read service account token file, err: %v", err)
+		return nil, nil, err
 	}
-
-	var id *zts.InstanceIdentity
-	if h.idCfg.Init || forceInit {
-		id, _, err = h.client.PostInstanceRegisterInformation(&zts.InstanceRegisterInformation{
-			Provider:        zts.ServiceName(h.idCfg.ServiceCert.CopperArgos.Provider),
-			Domain:          zts.DomainName(h.domain),
-			Service:         zts.SimpleName(h.service),
-			AttestationData: string(saToken),
-			Csr:             string(csrPEM),
-		})
-		if err != nil {
-			return nil, nil, fmt.Errorf("Failed to call PostInstanceRegisterInformation, err: %v", err)
-		}
-
-	} else {
-		id, err = h.client.PostInstanceRefreshInformation(
-			zts.ServiceName(h.idCfg.ServiceCert.CopperArgos.Provider),
-			zts.DomainName(h.domain),
-			zts.SimpleName(h.service),
-			zts.PathElement(h.idCfg.PodUID),
-			&zts.InstanceRefreshInformation{
-				AttestationData: string(saToken),
-				Csr:             string(csrPEM),
-			})
-		if err != nil {
-			return nil, nil, fmt.Errorf("Failed to call PostInstanceRefreshInformation, err: %v", err)
-		}
+	if id == nil || id.X509Certificate == "" {
+		return nil, nil, fmt.Errorf("ZTS returned an empty instance certificate")
 	}
-
 	identity := &InstanceIdentity{
 		X509CertificatePEM:   id.X509Certificate + id.X509CertificateSigner,
 		X509CACertificatePEM: id.X509CertificateSigner,
 	}
+	return identity, keyPEM, nil
+}
 
-	return identity, keyPEM, err
+func (h *identityHandler) requestInstanceIdentity(ctx context.Context, csrPEM []byte, forceInit bool) (*zts.InstanceIdentity, error) {
+	var attestation string
+	if h.idCfg.ServiceCert.AWS.Use {
+		if h.awsAttestor == nil {
+			return nil, fmt.Errorf("AWS attestation was not initialized")
+		}
+		var err error
+		attestation, err = h.awsAttestor.data(ctx)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		saToken, err := os.ReadFile(h.idCfg.SaTokenFile)
+		if err != nil {
+			return nil, fmt.Errorf("Failed to read service account token file, err: %v", err)
+		}
+		attestation = string(saToken)
+	}
+
+	var id *zts.InstanceIdentity
+	var err error
+	if h.idCfg.Init || forceInit {
+		id, _, err = h.client.PostInstanceRegisterInformation(&zts.InstanceRegisterInformation{
+			Provider:        zts.ServiceName(h.idCfg.ServiceCert.Provider().Provider),
+			Domain:          zts.DomainName(h.domain),
+			Service:         zts.SimpleName(h.service),
+			AttestationData: attestation,
+			Csr:             string(csrPEM),
+		})
+		if err != nil {
+			if h.idCfg.ServiceCert.AWS.Use {
+				return nil, fmt.Errorf("Unable to register the AWS instance with ZTS; check connectivity, the domain account mapping, Provider and launch permission")
+			}
+			return nil, fmt.Errorf("Failed to call PostInstanceRegisterInformation, err: %v", err)
+		}
+
+	} else {
+		id, err = h.client.PostInstanceRefreshInformation(
+			zts.ServiceName(h.idCfg.ServiceCert.Provider().Provider),
+			zts.DomainName(h.domain),
+			zts.SimpleName(h.service),
+			zts.PathElement(h.idCfg.PodUID),
+			&zts.InstanceRefreshInformation{
+				AttestationData: attestation,
+				Csr:             string(csrPEM),
+			})
+		if err != nil {
+			if h.idCfg.ServiceCert.AWS.Use {
+				return nil, fmt.Errorf("Unable to refresh the AWS instance with ZTS; check connectivity, the current certificate, IAM role and Provider permissions")
+			}
+			return nil, fmt.Errorf("Failed to call PostInstanceRefreshInformation, err: %v", err)
+		}
+	}
+
+	return id, nil
 }
 
 // GetX509RoleCert makes ZTS API calls to generate an X.509 role certificate
@@ -292,7 +339,7 @@ func (h *identityHandler) GetX509RoleCert() (rolecerts [](*RoleCertificate), rol
 		roleRequest := &zts.RoleCertificateRequest{
 			Csr: string(roleCsrPEM),
 			ExpiryTime: func() int64 {
-				if h.idCfg.ServiceCert.CopperArgos.Use {
+				if h.idCfg.ServiceCert.Provider().Use {
 					// role certificate expiry time should be bounded by the same set of constrains that limited the instance certificate expiry time by the cloud provider, hence, use instance certificate expiry time + buffer as the issued role certificate expiry time
 					return int64(x509LeafCert.NotAfter.Sub(time.Now()).Minutes()) + int64(config.DEFAULT_ROLE_CERT_EXPIRY_TIME_BUFFER_MINUTES)
 				}
@@ -329,7 +376,7 @@ func (h *identityHandler) GetX509RoleCert() (rolecerts [](*RoleCertificate), rol
 func (h *identityHandler) DeleteX509CertRecord() error {
 	if !h.idCfg.Init {
 		err := h.client.DeleteInstanceIdentity(
-			zts.ServiceName(h.idCfg.ServiceCert.CopperArgos.Provider),
+			zts.ServiceName(h.idCfg.ServiceCert.Provider().Provider),
 			zts.DomainName(h.domain),
 			zts.SimpleName(h.service),
 			zts.PathElement(h.idCfg.PodUID),
@@ -360,25 +407,28 @@ func (h *identityHandler) InstanceID() string {
 // PrepareIdentityCsrOptions prepares csrOptions for an X.509 certificate
 func PrepareIdentityCsrOptions(idCfg *config.IdentityConfig) (*util.CSROptions, error) {
 
-	if !idCfg.ServiceCert.CopperArgos.Use {
-		log.Debugf("Skipping to prepare csr with provider service[%s]", idCfg.ServiceCert.CopperArgos.Provider)
+	if !idCfg.ServiceCert.Provider().Use {
+		log.Debugf("Skipping to prepare csr with provider service[%s]", idCfg.ServiceCert.Provider().Provider)
 		return nil, nil
 	}
 
-	spiffeURI, err := extutil.ServiceSpiffeURI(idCfg.ServiceCert.CopperArgos.AthenzDomainName, idCfg.ServiceCert.CopperArgos.AthenzServiceName)
+	spiffeURI, err := extutil.ServiceSpiffeURI(idCfg.ServiceCert.Provider().AthenzDomainName, idCfg.ServiceCert.Provider().AthenzServiceName)
 	if err != nil {
 		return nil, err
 	}
 
 	csrOptions := &util.CSROptions{
-		Subject: *idCfg.ServiceCert.CopperArgos.Subject,
+		Subject: *idCfg.ServiceCert.Provider().Subject,
 		SANs: util.SubjectAlternateNames{
-			DNSNames: idCfg.ServiceCert.CopperArgos.Sans,
+			DNSNames: idCfg.ServiceCert.Provider().Sans,
 			URIs:     []url.URL{*spiffeURI},
 		},
 	}
 
-	if idCfg.PodIP != nil {
+	if idCfg.ServiceCert.AWS.Use {
+		instanceURI := url.URL{Scheme: "athenz", Host: "instanceid", Path: "/" + idCfg.ServiceCert.AWS.Provider + "/" + idCfg.PodUID}
+		csrOptions.SANs.URIs = append(csrOptions.SANs.URIs, instanceURI)
+	} else if idCfg.PodIP != nil {
 		csrOptions.SANs.IPAddresses = []net.IP{idCfg.PodIP}
 	}
 

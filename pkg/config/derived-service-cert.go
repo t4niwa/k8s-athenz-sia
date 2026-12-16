@@ -28,7 +28,7 @@ type X509File struct {
 	Raw   string   // raw content of the file, usually for the log
 }
 
-type CopperArgosMode struct {
+type InstanceProviderMode struct {
 	Use        bool
 	Provider   string // provider service name
 	Sans       []string
@@ -41,6 +41,9 @@ type CopperArgosMode struct {
 	AthenzServiceName string
 }
 
+// CopperArgosMode retains the name used by existing configuration consumers.
+type CopperArgosMode = InstanceProviderMode
+
 type LocalCertMode struct {
 	Use      bool
 	CertPath string // only accepts one cert path (accept the first with warning)
@@ -49,11 +52,21 @@ type LocalCertMode struct {
 
 type DerivedServiceCert struct {
 	CopperArgos CopperArgosMode
-	LocalCert   LocalCertMode // Use 3rd party provided service cert instead of CopperArgos
+	AWS         InstanceProviderMode
+	LocalCert   LocalCertMode // Use a third-party service certificate
+}
+
+// Provider returns the configuration for the selected instance provider.
+func (c DerivedServiceCert) Provider() InstanceProviderMode {
+	if c.AWS.Use {
+		return c.AWS
+	}
+	return c.CopperArgos
 }
 
 // derivedServiceCertConfig reads given configuration and sets the derived state of preparing service cert under the follow modes:
 // - CopperArgos: Use CopperArgos Mode
+// - AWS: Use InstanceAWSProvider with temporary AWS credentials
 // - LocalCert: Use 3rd party provided service cert instead of CopperArgos
 // Also, there is a hidden mode where k8s-athenz-sia prepares service-cert with k8s-secret mode, but the state is managed in DerivedK8sSecretBackup instead,
 // as the backup mode can be used for every mode, if enabled.
@@ -86,6 +99,9 @@ func (idCfg *IdentityConfig) derivedServiceCertConfig() error {
 
 	if idCfg.providerService != "" {
 		serviceName := extutil.ServiceAccountToService(idCfg.ServiceAccount)
+		if idCfg.athenzService != "" {
+			serviceName = idCfg.athenzService
+		}
 		domainName := extutil.NamespaceToDomain(idCfg.Namespace, idCfg.athenzPrefix, idCfg.athenzDomain, idCfg.athenzSuffix)
 		domainDNSPart := extutil.DomainToDNSPart(domainName)
 
@@ -116,7 +132,15 @@ func (idCfg *IdentityConfig) derivedServiceCertConfig() error {
 			AthenzDomainName:  domainName,
 			AthenzServiceName: serviceName,
 		}
-		return nil // Use CopperArgos Mode
+		if idCfg.AttestationType == "aws" {
+			idCfg.ServiceCert.AWS = idCfg.ServiceCert.CopperArgos
+			idCfg.ServiceCert.AWS.Sans = []string{fmt.Sprintf("%s.%s.%s", serviceName, domainDNSPart, idCfg.DNSSuffix)}
+			if idCfg.rawCertExtraSANDNSs != "" {
+				idCfg.ServiceCert.AWS.Sans = append(idCfg.ServiceCert.AWS.Sans, strings.Split(idCfg.rawCertExtraSANDNSs, ",")...)
+			}
+			idCfg.ServiceCert.CopperArgos.Use = false
+		}
+		return nil // Use the selected instance provider
 	}
 
 	// k8s-athenz-sia uses third-party service certificate, instead of using CopperArgos:

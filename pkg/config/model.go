@@ -27,6 +27,11 @@ type IdentityConfig struct {
 	Init                   bool
 	Endpoint               string
 	providerService        string
+	AttestationType        string
+	AWSRegion              string
+	AWSRoleARN             string
+	athenzService          string
+	refreshConfigured      bool
 	DNSSuffix              string
 	Refresh                time.Duration
 	DelayJitterSeconds     int64

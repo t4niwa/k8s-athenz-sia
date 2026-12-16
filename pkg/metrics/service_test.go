@@ -55,7 +55,7 @@ func TestMetricsDisabled(t *testing.T) {
 
 func TestMetricsCertificatePaths(t *testing.T) {
 	log.InitLogger(filepath.Join(t.TempDir(), "metrics.log"), "error", false)
-	for _, mode := range []string{"empty", "local", "copper", "ca", "role", "symlink"} {
+	for _, mode := range []string{"empty", "local", "copper", "aws", "ca", "role", "symlink"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
 			servicePath := filepath.Join(dir, "service.pem")
@@ -75,6 +75,11 @@ func TestMetricsCertificatePaths(t *testing.T) {
 				expected = []string{servicePath}
 			case "copper":
 				cfg.ServiceCert.CopperArgos = config.CopperArgosMode{
+					Use: true, Cert: config.X509File{Paths: []string{servicePath}},
+				}
+				expected = []string{servicePath}
+			case "aws":
+				cfg.ServiceCert.AWS = config.InstanceProviderMode{
 					Use: true, Cert: config.X509File{Paths: []string{servicePath}},
 				}
 				expected = []string{servicePath}

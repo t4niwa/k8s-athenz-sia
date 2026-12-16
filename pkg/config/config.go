@@ -73,10 +73,16 @@ func (idCfg *IdentityConfig) loadFromENV() error {
 	loadEnv("MODE", &idCfg.rawMode)
 	loadEnv("ENDPOINT", &idCfg.Endpoint)
 	loadEnv("PROVIDER_SERVICE", &idCfg.providerService)
+	loadEnv("ATTESTATION_TYPE", &idCfg.AttestationType)
+	loadEnv("AWS_DEFAULT_REGION", &idCfg.AWSRegion)
+	loadEnv("AWS_REGION", &idCfg.AWSRegion)
+	loadEnv("AWS_SERVICE_ROLE_ARN", &idCfg.AWSRoleARN)
+	loadEnv("ATHENZ_SERVICE", &idCfg.athenzService)
 	loadEnv("DNS_SUFFIX", &idCfg.DNSSuffix)
 	loadEnv("CERT_EXTRA_SAN_DNS", &idCfg.rawCertExtraSANDNSs)
 	loadEnv("CERT_SUBJECT", &idCfg.rawCertSubject)
 	loadEnv("REFRESH_INTERVAL", &idCfg.rawRefresh)
+	idCfg.refreshConfigured = os.Getenv("REFRESH_INTERVAL") != ""
 	loadEnv("DELAY_JITTER_SECONDS", &idCfg.rawDelayJitterSeconds)
 	loadEnv("KEY_FILE", &idCfg.keyFile)
 	loadEnv("CERT_FILE", &idCfg.certFile)
@@ -188,7 +194,12 @@ func (idCfg *IdentityConfig) loadFromFlag(program string, args []string) error {
 
 	f.StringVar(&idCfg.rawMode, "mode", idCfg.rawMode, "mode, must be one of init or refresh")
 	f.StringVar(&idCfg.Endpoint, "endpoint", idCfg.Endpoint, "Athenz ZTS endpoint (required for identity/role certificate and token provisioning)")
-	f.StringVar(&idCfg.providerService, "provider-service", idCfg.providerService, "Identity Provider service (required for identity certificate provisioning)")
+	f.StringVar(&idCfg.providerService, "provider-service", idCfg.providerService, "Identity Provider service (defaults to <domain>.<region> for AWS attestation)")
+	f.StringVar(&idCfg.AttestationType, "attestation-type", idCfg.AttestationType, "identity attestation: kubernetes or aws")
+	f.StringVar(&idCfg.AWSRegion, "aws-region", idCfg.AWSRegion, "AWS region (defaults to AWS_REGION or AWS_DEFAULT_REGION)")
+	f.StringVar(&idCfg.AWSRoleARN, "aws-service-role-arn", idCfg.AWSRoleARN, "optional service IAM role to assume using the workload credentials")
+	f.StringVar(&idCfg.athenzDomain, "athenz-domain", idCfg.athenzDomain, "Athenz domain (required for AWS attestation)")
+	f.StringVar(&idCfg.athenzService, "athenz-service", idCfg.athenzService, "Athenz service name (defaults to the ServiceAccount name)")
 	f.StringVar(&idCfg.DNSSuffix, "dns-suffix", idCfg.DNSSuffix, "DNS Suffix for x509 identity/role certificates (required for identity/role certificate provisioning)")
 	f.DurationVar(&idCfg.Refresh, "refresh-interval", idCfg.Refresh, "certificate refresh interval")
 	f.Int64Var(&idCfg.DelayJitterSeconds, "delay-jitter-seconds", idCfg.DelayJitterSeconds, "delay boot with random jitter within the specified seconds (0 to disable)")
@@ -203,7 +214,7 @@ func (idCfg *IdentityConfig) loadFromFlag(program string, args []string) error {
 	// AthenzPrefix
 	// AthenzSuffix
 	// ServiceAccount
-	f.StringVar(&idCfg.SaTokenFile, "sa-token-file", idCfg.SaTokenFile, "bound sa jwt token file location (required for identity certificate provisioning)")
+	f.StringVar(&idCfg.SaTokenFile, "sa-token-file", idCfg.SaTokenFile, "bound sa jwt token file location (required for Kubernetes attestation)")
 	// PodIP
 	// PodUID
 	f.StringVar(&idCfg.ServerCACert, "server-ca-cert", idCfg.ServerCACert, "path to CA certificate file to verify ZTS server certs")
@@ -246,6 +257,11 @@ func (idCfg *IdentityConfig) loadFromFlag(program string, args []string) error {
 	if err := f.Parse(args); err != nil {
 		return err
 	}
+	f.Visit(func(option *flag.Flag) {
+		if option.Name == "refresh-interval" {
+			idCfg.refreshConfigured = true
+		}
+	})
 
 	return nil
 }
@@ -280,8 +296,8 @@ func (idCfg *IdentityConfig) validateAndInit() (err error) {
 	idCfg.Reloader, err = util.NewCertReloader(util.ReloadConfig{
 		Init:            idCfg.Init,
 		ProviderService: idCfg.providerService,
-		KeyFiles:        idCfg.ServiceCert.CopperArgos.Key.Paths,
-		CertFiles:       idCfg.ServiceCert.CopperArgos.Cert.Paths,
+		KeyFiles:        idCfg.ServiceCert.Provider().Key.Paths,
+		CertFiles:       idCfg.ServiceCert.Provider().Cert.Paths,
 		Logger:          log.Debugf,
 		PollInterval:    pollInterval,
 	})
@@ -303,7 +319,7 @@ func (idCfg *IdentityConfig) validateAndInit() (err error) {
 		}
 		log.Infof("Deleting the existing key and cert...")
 
-		for _, certFile := range idCfg.ServiceCert.CopperArgos.Cert.Paths {
+		for _, certFile := range idCfg.ServiceCert.Provider().Cert.Paths {
 			_, err := os.Stat(certFile)
 			if err == nil {
 				if err := os.Remove(certFile); err != nil {
@@ -318,7 +334,7 @@ func (idCfg *IdentityConfig) validateAndInit() (err error) {
 			log.Warnf("Failed to stat cert file: %s (%v)", certFile, err)
 		}
 
-		for _, keyFile := range idCfg.ServiceCert.CopperArgos.Key.Paths {
+		for _, keyFile := range idCfg.ServiceCert.Provider().Key.Paths {
 			_, err := os.Stat(keyFile)
 			if err == nil {
 				if err := os.Remove(keyFile); err != nil {

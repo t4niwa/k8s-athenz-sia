@@ -14,7 +14,7 @@ This repository contains [Athenz SIA](https://github.com/AthenZ/athenz/blob/mast
 $GOPATH/bin/athenz-sia --help
 ```
 
-AWS / EKS: [AWSの一時認証情報を使う](docs/aws.md)
+AWS / EKS: [AWSの一時認証情報またはWeb Identity Tokenを使う](docs/aws.md)
 
 ## Build
 

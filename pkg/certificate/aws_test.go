@@ -112,6 +112,10 @@ func TestAWSAttestationRejectsMissingExpiredAndFailedCredentials(t *testing.T) {
 	}
 }
 
+func assumeRoleResponse(calls int) string {
+	return fmt.Sprintf(`<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleResult><Credentials><AccessKeyId>dummy-assumed-access</AccessKeyId><SecretAccessKey>dummy-assumed-secret</SecretAccessKey><SessionToken>dummy-assumed-session-%d</SessionToken><Expiration>%s</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`, calls, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+}
+
 func TestAWSAssumeServiceRole(t *testing.T) {
 	idCfg := awsIdentityTestConfig()
 	idCfg.AWSRoleARN = "arn:aws:iam::123456789012:role/services/example.client"
@@ -128,7 +132,7 @@ func TestAWSAssumeServiceRole(t *testing.T) {
 			if r.Form.Get("Action") != "AssumeRole" || r.Form.Get("RoleArn") != idCfg.AWSRoleARN || r.Form.Get("RoleSessionName") != idCfg.PodUID {
 				t.Fatal("wrong service-role request")
 			}
-			response := fmt.Sprintf(`<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleResult><Credentials><AccessKeyId>dummy-assumed-access</AccessKeyId><SecretAccessKey>dummy-assumed-secret</SecretAccessKey><SessionToken>dummy-assumed-session-%d</SessionToken><Expiration>%s</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`, calls, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+			response := assumeRoleResponse(calls)
 			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/xml"}}, Body: io.NopCloser(strings.NewReader(response))}, nil
 		})},
 	}
@@ -203,6 +207,15 @@ func TestAWSInstanceRegisterAndRefresh(t *testing.T) {
 		c.SessionToken = fmt.Sprintf("dummy-session-%d", credentialCalls)
 		return c, nil
 	})}
+	checkAWSRequests(t, cfg, a, func(data map[string]string, call int) {
+		if data["token"] != fmt.Sprintf("dummy-session-%d", call) {
+			t.Fatal("request used stale credentials")
+		}
+	})
+}
+
+func checkAWSRequests(t *testing.T, cfg *config.IdentityConfig, a *awsAttestor, check func(map[string]string, int)) {
+	t.Helper()
 	paths := []string{}
 	client := zts.NewClient("https://zts.example.com/zts/v1", awsTestTransport(func(r *http.Request) (*http.Response, error) {
 		paths = append(paths, r.URL.Path)
@@ -221,9 +234,7 @@ func TestAWSInstanceRegisterAndRefresh(t *testing.T) {
 		if err := json.Unmarshal([]byte(raw), &data); err != nil {
 			t.Fatal(err)
 		}
-		if data["token"] != fmt.Sprintf("dummy-session-%d", len(paths)) {
-			t.Fatal("request used stale credentials")
-		}
+		check(data, len(paths))
 		if len(paths) == 1 || len(paths) == 3 {
 			for key, want := range map[string]string{"provider": "example.us-west-2", "domain": "example", "service": "client"} {
 				var got string
@@ -305,5 +316,70 @@ func TestAWSCSROptions(t *testing.T) {
 	}
 	if len(options.SANs.URIs) != 1 || len(options.SANs.IPAddresses) != 1 {
 		t.Fatal("Kubernetes CSR behavior changed")
+	}
+}
+
+func TestAWSWebIdentityRegisterAndRefresh(t *testing.T) {
+	t.Run("direct", func(t *testing.T) { checkWebIdentity(t, "") })
+	t.Run("assume role", func(t *testing.T) { checkWebIdentity(t, "arn:aws:iam::123456789012:role/example.client") })
+}
+
+func checkWebIdentity(t *testing.T, roleARN string) {
+	t.Helper()
+	id := awsIdentityTestConfig()
+	id.AttestationType = config.AWSWebIdentity
+	id.AWSWebIdentityAudience = "https://zts.example.com"
+	id.AWSRoleARN = roleARN
+	calls := 0
+	transport := awsTestTransport(func(r *http.Request) (*http.Response, error) {
+		if err := r.ParseForm(); err != nil {
+			t.Fatal(err)
+		}
+		if roleARN != "" && r.Form.Get("Action") == "AssumeRole" {
+			if r.Form.Get("RoleArn") != roleARN {
+				t.Fatal("unexpected role")
+			}
+			return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(assumeRoleResponse(1)))}, nil
+		}
+		if roleARN != "" && r.Header.Get("X-Amz-Security-Token") != "dummy-assumed-session-1" {
+			t.Fatal("expected STS request signed by the assumed role")
+		}
+		calls++
+		if r.URL.Host != "sts.us-west-2.amazonaws.com" || r.Form.Get("Action") != "GetWebIdentityToken" ||
+			r.Form.Get("Audience.member.1") != id.AWSWebIdentityAudience ||
+			r.Form.Get("SigningAlgorithm") != "RS256" || r.Form.Get("DurationSeconds") != "60" {
+			t.Fatal("unexpected STS request")
+		}
+		body := fmt.Sprintf(`<GetWebIdentityTokenResponse><GetWebIdentityTokenResult><WebIdentityToken>dummy-%d</WebIdentityToken></GetWebIdentityTokenResult></GetWebIdentityTokenResponse>`, calls)
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	cfg := aws.Config{Region: id.AWSRegion, HTTPClient: &http.Client{Transport: transport},
+		Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) { return dummyAWSCredentials(), nil })}
+	checkAWSRequests(t, id, awsAttestorFromConfig(cfg, id), func(data map[string]string, call int) {
+		want := map[string]string{"role": "example.client", "commonName": "example.client", "identityToken": fmt.Sprintf("dummy-%d", call)}
+		if !reflect.DeepEqual(data, want) {
+			t.Fatal("expected only the role, common name and a fresh identity token")
+		}
+	})
+}
+
+func TestAWSWebIdentityNoFallback(t *testing.T) {
+	id := awsIdentityTestConfig()
+	id.AttestationType = config.AWSWebIdentity
+	id.AWSWebIdentityAudience = "example-zts"
+	for _, status := range []int{http.StatusForbidden, http.StatusOK} {
+		transport := awsTestTransport(func(*http.Request) (*http.Response, error) {
+			body := "<GetWebIdentityTokenResponse><GetWebIdentityTokenResult/></GetWebIdentityTokenResponse>"
+			if status == http.StatusForbidden {
+				body = "<ErrorResponse><Error><Code>AccessDenied</Code><Message>dummy-error</Message></Error></ErrorResponse>"
+			}
+			return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+		cfg := aws.Config{Region: id.AWSRegion, HTTPClient: &http.Client{Transport: transport},
+			Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) { return dummyAWSCredentials(), nil })}
+		data, err := awsAttestorFromConfig(cfg, id).data(context.Background())
+		if err == nil || data != "" || strings.Contains(err.Error(), "dummy-error") {
+			t.Fatalf("expected sanitized error and no attestation for HTTP %d", status)
+		}
 	}
 }

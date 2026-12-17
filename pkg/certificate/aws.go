@@ -38,6 +38,8 @@ type awsAttestationData struct {
 type awsAttestor struct {
 	credentials aws.CredentialsProvider
 	role        string
+	sts         *sts.Client
+	audience    string
 }
 
 func newAWSAttestor(ctx context.Context, idCfg *config.IdentityConfig) (*awsAttestor, error) {
@@ -56,10 +58,19 @@ func awsAttestorFromConfig(cfg aws.Config, idCfg *config.IdentityConfig) *awsAtt
 			func(o *aws.CredentialsCacheOptions) { o.ExpiryWindow = time.Minute })
 	}
 	identity := idCfg.ServiceCert.Provider()
-	return &awsAttestor{credentials: provider, role: identity.AthenzDomainName + "." + identity.AthenzServiceName}
+	a := &awsAttestor{credentials: provider, role: identity.AthenzDomainName + "." + identity.AthenzServiceName}
+	if idCfg.AttestationType == config.AWSWebIdentity {
+		cfg.Credentials = provider
+		a.sts = sts.NewFromConfig(cfg)
+		a.audience = idCfg.AWSWebIdentityAudience
+	}
+	return a
 }
 
 func (a *awsAttestor) data(ctx context.Context) (string, error) {
+	if a.sts != nil {
+		return a.webIdentityData(ctx)
+	}
 	if a.credentials == nil {
 		return "", fmt.Errorf("AWS credentials are unavailable; configure the workload IAM role")
 	}
@@ -76,6 +87,29 @@ func (a *awsAttestor) data(ctx context.Context) (string, error) {
 	data, err := json.Marshal(awsAttestationData{Role: a.role, Access: creds.AccessKeyID, Secret: creds.SecretAccessKey, Token: creds.SessionToken})
 	if err != nil {
 		return "", fmt.Errorf("unable to encode AWS attestation data")
+	}
+	return string(data), nil
+}
+
+func (a *awsAttestor) webIdentityData(ctx context.Context) (string, error) {
+	out, err := a.sts.GetWebIdentityToken(ctx, &sts.GetWebIdentityTokenInput{
+		Audience:         []string{a.audience},
+		SigningAlgorithm: aws.String("RS256"),
+		DurationSeconds:  aws.Int32(60),
+	})
+	if err != nil {
+		return "", fmt.Errorf("STS GetWebIdentityToken failed; check outbound identity federation, IAM permissions and audience")
+	}
+	if aws.ToString(out.WebIdentityToken) == "" {
+		return "", fmt.Errorf("STS GetWebIdentityToken returned an empty token")
+	}
+	data, err := json.Marshal(struct {
+		Role          string `json:"role"`
+		CommonName    string `json:"commonName"`
+		IdentityToken string `json:"identityToken"`
+	}{a.role, a.role, *out.WebIdentityToken})
+	if err != nil {
+		return "", fmt.Errorf("unable to encode AWS web identity attestation")
 	}
 	return string(data), nil
 }

@@ -132,7 +132,7 @@ func (idCfg *IdentityConfig) derivedServiceCertConfig() error {
 			AthenzDomainName:  domainName,
 			AthenzServiceName: serviceName,
 		}
-		if idCfg.AttestationType == "aws" {
+		if idCfg.AttestationType == "aws" || idCfg.AttestationType == AWSWebIdentity {
 			idCfg.ServiceCert.AWS = idCfg.ServiceCert.CopperArgos
 			idCfg.ServiceCert.AWS.Sans = []string{fmt.Sprintf("%s.%s.%s", serviceName, domainDNSPart, idCfg.DNSSuffix)}
 			if idCfg.rawCertExtraSANDNSs != "" {

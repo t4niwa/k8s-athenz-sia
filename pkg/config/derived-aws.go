@@ -33,13 +33,23 @@ var (
 	awsInstanceIDPattern   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{1,63}$`)
 )
 
+const AWSWebIdentity = "aws-web-identity"
+
 func (idCfg *IdentityConfig) derivedAWSConfig() error {
+	if idCfg.AWSWebIdentityAudience != "" && idCfg.AttestationType != AWSWebIdentity {
+		return fmt.Errorf("AWS_WEB_IDENTITY_AUDIENCE requires ATTESTATION_TYPE=aws-web-identity")
+	}
 	switch idCfg.AttestationType {
 	case "", "kubernetes":
 		return nil
+	case AWSWebIdentity:
+		aud := idCfg.AWSWebIdentityAudience
+		if aud == "" || strings.TrimSpace(aud) != aud {
+			return fmt.Errorf("aws-web-identity requires AWS_WEB_IDENTITY_AUDIENCE without leading or trailing whitespace")
+		}
 	case "aws":
 	default:
-		return fmt.Errorf("Invalid ATTESTATION_TYPE: use kubernetes or aws")
+		return fmt.Errorf("Invalid ATTESTATION_TYPE: use kubernetes, aws or aws-web-identity")
 	}
 	if !awsRegionPattern.MatchString(idCfg.AWSRegion) {
 		return fmt.Errorf("AWS attestation requires AWS_REGION or --aws-region, for example us-west-2")

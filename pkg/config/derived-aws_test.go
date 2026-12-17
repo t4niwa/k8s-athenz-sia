@@ -154,3 +154,33 @@ func TestAWSConfigDoesNotChangeKubernetesDefaults(t *testing.T) {
 		t.Fatal("Kubernetes defaults changed")
 	}
 }
+
+func TestAWSWebIdentityConfig(t *testing.T) {
+	cfg := awsTestConfig()
+	t.Setenv("ATTESTATION_TYPE", "aws-web-identity")
+	t.Setenv("AWS_WEB_IDENTITY_AUDIENCE", "https://zts.example.com")
+	if err := cfg.loadFromENV(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AttestationType != AWSWebIdentity || cfg.AWSWebIdentityAudience != "https://zts.example.com" {
+		t.Fatal("web identity environment ignored")
+	}
+	if err := cfg.loadFromFlag("sia", []string{"--aws-web-identity-audience=example-zts"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.loadDerivedConfig(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AWSWebIdentityAudience != "example-zts" || !cfg.ServiceCert.AWS.Use || cfg.ServiceCert.CopperArgos.Use {
+		t.Fatal("expected AWS mode with the overridden audience")
+	}
+	for _, test := range []struct{ mode, audience string }{
+		{AWSWebIdentity, ""}, {AWSWebIdentity, " "}, {"aws", "zts"}, {"kubernetes", "zts"},
+	} {
+		cfg := awsTestConfig()
+		cfg.AttestationType, cfg.AWSWebIdentityAudience = test.mode, test.audience
+		if err := cfg.derivedAWSConfig(); err == nil {
+			t.Errorf("accepted mode %q with audience %q", test.mode, test.audience)
+		}
+	}
+}

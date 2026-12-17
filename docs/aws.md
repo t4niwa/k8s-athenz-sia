@@ -1,6 +1,13 @@
-# AWSの一時認証情報を使う
+# AWSによるワークロード認証
 
-`--attestation-type=aws`を指定すると、AWS SDKが取得した一時認証情報を使って、ZTSの`InstanceAWSProvider`へ証明書を要求する。EKSではIRSAの認証情報を利用できる。
+SIAがZTSの`InstanceAWSProvider`に提示する情報を`ATTESTATION_TYPE`で選択する。
+
+| 値 | ZTSに送る情報 |
+|---|---|
+| `aws` | AWS SDKで取得した一時認証情報 |
+| `aws-web-identity` | AWS STSが発行したJWT |
+
+どちらもIRSAを利用できる。`AWS_SERVICE_ROLE_ARN`を指定した場合は、指定したロールを引き受けてから証明書を要求する。
 
 ## 準備
 
@@ -56,13 +63,29 @@ athenz-sia --mode=refresh
 
 更新間隔は、ZTSが発行する証明書の有効期間より短く設定する。アプリは更新後の証明書を再読み込む必要がある。
 
+## Web Identity Tokenを使う場合
+
+AWSアカウントで[Outbound identity federation](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_outbound_getting_started.html)を有効にし、サービス用IAMロールに`sts:GetWebIdentityToken`を許可する。ZTSにはJWTの宛先と許可するAWS Organizationsの組織IDを設定する。署名の検証には、ZTSから発行元のOIDC DiscoveryとJWKSへのHTTPS接続が必要になる。
+
+設定例の`ATTESTATION_TYPE`を変更し、ZTSに設定した宛先を追加する。
+
+```yaml
+- name: ATTESTATION_TYPE
+  value: aws-web-identity
+- name: AWS_WEB_IDENTITY_AUDIENCE
+  value: https://zts.example.com
+```
+
+SIAは登録と更新のたびにリージョン別のSTSからJWT（RS256、有効期間60秒）を取得する。取得に失敗した場合はZTSへ要求を送らない。
+
 ## 変更できる設定
 
 | 環境変数 | オプション | 用途 |
 |---|---|---|
-| `ATTESTATION_TYPE` | `--attestation-type` | `aws`を指定。省略時は既存の`kubernetes`方式 |
+| `ATTESTATION_TYPE` | `--attestation-type` | `aws`または`aws-web-identity`。省略時は既存の`kubernetes`方式 |
 | `ATHENZ_DOMAIN` | `--athenz-domain` | Athenzドメイン |
 | `ATHENZ_SERVICE` | `--athenz-service` | サービス名。省略時は`SERVICEACCOUNT`を使用 |
+| `AWS_WEB_IDENTITY_AUDIENCE` | `--aws-web-identity-audience` | `aws-web-identity`でのみ指定。ZTSが受け付けるJWTの宛先（必須） |
 | `AWS_REGION` | `--aws-region` | AWSリージョン。`AWS_REGION`がなければ`AWS_DEFAULT_REGION`を使用 |
 | `AWS_SERVICE_ROLE_ARN` | `--aws-service-role-arn` | 切り替え先のサービス用IAMロール。省略時はSDKが取得した認証情報を使用 |
 | `PROVIDER_SERVICE` | `--provider-service` | Provider名。省略時は`<ドメイン>.<リージョン>` |
@@ -71,11 +94,11 @@ athenz-sia --mode=refresh
 | `REFRESH_INTERVAL` | `--refresh-interval` | 更新間隔の変更 |
 | `SERVER_CA_CERT` | `--server-ca-cert` | ZTSのTLS接続で信頼するCAファイル |
 
-IRSAの`AWS_ROLE_ARN`と`AWS_WEB_IDENTITY_TOKEN_FILE`は、AWS SDKが使用する。SIAの`SA_TOKEN_FILE`はAWS方式では使用しない。静的なアクセスキーだけでは利用できず、セッショントークンを含む一時認証情報が必要になる。
+IRSAの`AWS_ROLE_ARN`と`AWS_WEB_IDENTITY_TOKEN_FILE`は、AWS SDKが使用する。SIAの`SA_TOKEN_FILE`はAWS方式では使用しない。`aws`では静的なアクセスキーだけでは利用できず、セッショントークンを含む一時認証情報が必要になる。
 
 ## ローカル確認
 
-AWS SDKとZTSのHTTP通信をモックに置き換え、ダミー値で登録・更新、認証情報の再取得、AssumeRole、設定値の組み立てを確認する。
+AWS SDKとZTSのHTTP通信をモックに置き換え、ダミー値で登録・更新、認証情報とJWTの再取得、AssumeRole、設定値の組み立てを確認する。
 
 ```sh
 go test -race ./pkg/config ./pkg/certificate \

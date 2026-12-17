@@ -30,6 +30,7 @@ type IdentityConfig struct {
 	AttestationType        string
 	AWSRegion              string
 	AWSRoleARN             string
+	AWSWebIdentityAudience string
 	athenzService          string
 	refreshConfigured      bool
 	DNSSuffix              string
